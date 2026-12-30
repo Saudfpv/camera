@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="مركز الكاميرا">
+<title>مركز الكاميرا</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{font-family:-apple-system,"Segoe UI",Tahoma,sans-serif;margin:0 auto;max-width:560px;padding:calc(16px + env(safe-area-inset-top)) 16px 40px;background:#f3f4f6;color:#16202b;line-height:1.5}
+h1{font-size:22px;margin:4px 0 14px}h2{font-size:17px;margin:18px 0 8px}
+button,.file{display:block;width:100%;min-height:52px;padding:12px;margin:10px 0;font:600 17px inherit;font-family:inherit;border:0;border-radius:10px;background:#0b5cad;color:#fff;text-align:center;cursor:pointer}
+button.alt,.file{background:#fff;color:#0b5cad;border:1px solid #b9c6d3}
+button.big{min-height:84px;font-size:21px}
+button:disabled{opacity:.5}
+.file input{display:none}
+input{width:100%;min-height:50px;padding:10px 12px;margin:6px 0 10px;font:inherit;font-size:17px;border:1px solid #b9c6d3;border-radius:10px;background:#fff}
+.row{display:flex;gap:8px}.row>*{flex:1}.row button.sm{flex:0 0 90px;margin:6px 0 10px}
+.it{display:flex;align-items:center;gap:8px;background:#fff;border-radius:10px;padding:10px 12px;margin:6px 0;border-right:5px solid #b9c6d3}
+.it.ok{border-color:#1b8a4b}.it.no{border-color:#c62828}.it span{flex:1}.it small{color:#5a6775;display:block}
+.it button{width:auto;min-height:40px;margin:0;padding:6px 12px;font-size:14px;background:#eef1f4;color:#16202b}.it button.on{background:#c62828;color:#fff}
+#msg{position:sticky;top:8px;z-index:2;padding:12px;border-radius:10px;margin-bottom:10px;background:#dff3e6;color:#0d5a2e;white-space:pre-line}#msg.err{background:#fde4e4;color:#8e1b1b}
+#cam{position:relative}video{width:100%;border-radius:12px;background:#000;display:block;max-height:46vh;object-fit:cover}
+</style>
+</head>
+<body>
+<div id="msg" role="status" hidden></div>
+
+<section id="login" hidden>
+  <h1>مركز الكاميرا</h1>
+  <div id="apiBox"><label>رابط تطبيق الويب<input id="api" dir="ltr" inputmode="url" autocapitalize="off"></label></div>
+  <label>اسمك<input id="name" autocomplete="username"></label>
+  <label>الرقم السري<input id="pin" type="password" inputmode="numeric" autocomplete="current-password"></label>
+  <button id="go">دخول</button>
+</section>
+
+<section id="home" hidden>
+  <h1>مركز الكاميرا</h1>
+  <button class="big" id="toOut">تسليم لمصور</button>
+  <button class="big alt" id="toIn">استلام من مصور</button>
+  <h2>اللي برا الحين</h2><div id="outside"></div>
+  <button class="alt" id="refresh">تحديث</button>
+  <button class="alt" id="logout">خروج</button>
+</section>
+
+<section id="work" hidden>
+  <h1 id="title"></h1>
+  <label>اسم المصور<input id="who" list="names" autocomplete="off"></label><datalist id="names"></datalist>
+  <div id="holders"></div>
+  <div id="scan">
+    <div id="cam" hidden><video id="video" playsinline muted></video></div>
+    <button id="camBtn">افتح الكاميرا وامسح</button>
+    <div class="row"><input id="code" placeholder="أو اكتب الرقم: CAM-01" dir="ltr" autocapitalize="characters" autocomplete="off"><button class="sm alt" id="add">أضف</button></div>
+    <label class="file">أو صوّر الرمز<input id="photo" type="file" accept="image/*" capture="environment"></label>
+    <h2 id="count"></h2><div id="list"></div>
+    <label>ملاحظة (اختياري)<input id="note"></label>
+    <button id="save"></button>
+  </div>
+  <button class="alt" id="back">رجوع</button>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+// رابط تطبيق الويب من قوقل (ينتهي بـ /exec)
+const API_URL = "https://script.google.com/macros/s/AKfycbyUYQ8zT8bDBExjH_OdjEmEGtvAVxSec6laqOzOBDddiV1wc_KhFh3lMsz2xGQBjWoC/exec";
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k){ try { return localStorage.getItem('cc_' + k) || ''; } catch (e) { return ''; } },
+  set(k, v){ try { localStorage.setItem('cc_' + k, v); } catch (e) {} }
+};
+let auth = { api: API_URL || store.get('api'), name: store.get('name'), pin: store.get('pin') };
+let data = { items: [], photographers: [] }, mode = '', picked = [], broken = [], stream = null, opId = '', busy = false, last = { code: '', at: 0 }, audio = null;
+
+function msg(text, err){ $('msg').hidden = !text; $('msg').textContent = text || ''; $('msg').className = err ? 'err' : ''; }
+function screen(id){ ['login','home','work'].forEach(s => $(s).hidden = s !== id); window.scrollTo(0, 0); }
+function el(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+const item = id => data.items.find(i => i.id === id);
+const heldBy = who => data.items.filter(i => i.status === 'خارج' && i.holder === who);
+const norm = s => s.trim().replace(/\s+/g, ' ');
+
+async function call(action, extra){
+  let res;
+  try {
+    // text/plain عشان المتصفح ما يرسل طلب OPTIONS اللي قوقل ما يدعمه
+    res = await fetch(auth.api, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ action, name: auth.name, pin: auth.pin }, extra)) });
+    res = await res.json();
+  } catch (e) { throw new Error('ما قدرت أوصل للنظام. تأكد من النت ومن رابط التطبيق، وجرب مرة ثانية.'); }
+  if (!res.ok) throw new Error(res.error);
+  return res;
+}
+
+async function load(){ data = (await call('init')).data; drawHome(); }
+
+function drawHome(){
+  const box = $('outside'); box.textContent = '';
+  const out = data.items.filter(i => i.status === 'خارج');
+  if (!out.length) box.append(el('div', 'it ok', 'كل القطع موجودة'));
+  [...new Set(out.map(i => i.holder))].forEach(h => {
+    const mine = heldBy(h), d = el('div', 'it'), s = el('span', '', h + ' (' + mine.length + ')');
+    s.append(el('small', '', mine.map(i => i.name).join('، ')), el('small', '', 'من ' + mine.map(i => i.since).sort()[0]));
+    d.append(s); box.append(d);
+  });
+  $('names').textContent = '';
+  [...new Set(data.photographers.concat(out.map(i => i.holder)))].forEach(n => { const o = el('option'); o.value = n; $('names').append(o); });
+}
+
+function start(m){
+  mode = m; picked = []; broken = []; opId = ''; msg('');
+  $('who').value = ''; $('note').value = ''; $('code').value = '';
+  $('title').textContent = m === 'checkout' ? 'تسليم لمصور' : 'استلام من مصور';
+  $('save').textContent = m === 'checkout' ? 'حفظ التسليم' : 'حفظ الاستلام';
+  $('who').parentElement.hidden = m === 'return';
+  const box = $('holders'); box.textContent = ''; box.hidden = m !== 'return';
+  if (m === 'return') {
+    const names = [...new Set(data.items.filter(i => i.status === 'خارج').map(i => i.holder))];
+    box.append(el('h2', '', names.length ? 'اختر المصور' : 'ما فيه قطع برا الحين'));
+    names.forEach(n => { const b = el('button', 'alt', n + ' (' + heldBy(n).length + ')');
+      b.onclick = () => { $('who').value = n; $('title').textContent = 'استلام من ' + n; box.hidden = true; $('scan').hidden = false; draw(); }; box.append(b); });
+  }
+  $('scan').hidden = m === 'return';
+  draw(); screen('work');
+}
+
+function draw(){
+  const list = $('list'); list.textContent = '';
+  const expected = mode === 'return' ? heldBy($('who').value).map(i => i.id) : [];
+  const all = expected.concat(picked.filter(id => !expected.includes(id)));
+  $('count').textContent = mode === 'return'
+    ? 'رجع ' + expected.filter(id => picked.includes(id)).length + ' من ' + expected.length
+    : 'القطع: ' + picked.length;
+  all.forEach(id => {
+    const got = picked.includes(id), d = el('div', 'it ' + (got ? 'ok' : 'no')), s = el('span', '', item(id).name);
+    s.append(el('small', '', id + (got ? '' : ' - ما رجع')
+      + (mode === 'return' && !expected.includes(id) ? ' - مسجلة عند ' + item(id).holder : '')));
+    d.append(s);
+    if (got && mode === 'return') { const b = el('button', broken.includes(id) ? 'on' : '', 'خربان');
+      b.onclick = () => { broken = broken.includes(id) ? broken.filter(x => x !== id) : broken.concat(id); opId = ''; draw(); }; d.append(b); }
+    if (got) { const x = el('button', '', 'حذف'); x.onclick = () => { picked = picked.filter(p => p !== id); broken = broken.filter(p => p !== id); opId = ''; draw(); }; d.append(x); }
+    list.append(d);
+  });
+}
+
+function beep(ok){
+  try { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = ok ? 1000 : 250; g.gain.value = .15;
+    o.connect(g); g.connect(audio.destination); o.start(); o.stop(audio.currentTime + (ok ? .1 : .35)); } catch (e) {}
+  if (navigator.vibrate) navigator.vibrate(ok ? 60 : 300);
+}
+
+function take(raw){
+  const id = raw.trim().toUpperCase(), it = item(id);
+  if (!id) return;
+  let bad = '';
+  if (!it) bad = 'الرقم ' + id.slice(0, 40) + ' غير مسجل في الشيت';
+  else if (picked.includes(id)) { msg(it.name + ' ممسوحة من قبل'); return; }
+  else if (mode === 'checkout' && it.status !== 'موجود') bad = it.name + (it.status === 'خارج' ? ' مسجلة عند ' + it.holder : ' حالتها: ' + (it.status || 'فاضية'));
+  else if (mode === 'return' && it.status !== 'خارج') bad = it.name + ' مو مسجلة إنها طالعة';
+  if (bad) { msg(bad, true); beep(false); return; }
+  picked.push(id); opId = ''; beep(true); msg('✅ ' + it.name); draw();
+}
+
+const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
+function decode(src, sx, sy, sw, sh, max){
+  const k = Math.min(1, max / Math.max(sw, sh));
+  canvas.width = Math.round(sw * k); canvas.height = Math.round(sh * k);
+  ctx.drawImage(src, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  const im = ctx.getImageData(0, 0, canvas.width, canvas.height), r = jsQR(im.data, im.width, im.height, { inversionAttempts: 'dontInvert' });
+  return r ? r.data : '';
+}
+function camOff(){ if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; $('cam').hidden = true; $('camBtn').textContent = 'افتح الكاميرا وامسح'; }
+function tick(){
+  if (!stream) return;
+  const v = $('video');
+  if (!busy && v.readyState >= 2 && v.videoWidth) {
+    const s = Math.min(v.videoWidth, v.videoHeight);
+    const c = decode(v, (v.videoWidth - s) / 2, (v.videoHeight - s) / 2, s, s, 700), now = Date.now();
+    if (c) { if (c !== last.code || now - last.at > 2500) take(c); last = { code: c, at: now }; }
+  }
+  setTimeout(tick, 100);
+}
+$('camBtn').onclick = async () => {
+  if (stream) return camOff();
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    $('cam').hidden = false; $('video').srcObject = stream; await $('video').play();
+    $('camBtn').textContent = 'أغلق الكاميرا'; last = { code: '', at: 0 }; tick();
+  } catch (e) { camOff(); msg('الكاميرا ما انفتحت (' + (e.name || 'خطأ') + '). اسمح للكاميرا من إعدادات المتصفح، أو صوّر الرمز.', true); }
+};
+$('photo').onchange = ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  const url = URL.createObjectURL(f), im = new Image();
+  im.onload = () => { const c = decode(im, 0, 0, im.naturalWidth, im.naturalHeight, 1000); c ? take(c) : msg('ما انقرأ الرمز، قرّب وصوّر مرة ثانية', true); URL.revokeObjectURL(url); };
+  im.onerror = () => msg('ما انفتحت الصورة', true);
+  im.src = url; ev.target.value = '';
+};
+$('add').onclick = () => { take($('code').value); $('code').value = ''; };
+$('code').onkeydown = e => { if (e.key === 'Enter') $('add').click(); };
+$('who').oninput = () => { opId = ''; };
+$('note').oninput = () => { opId = ''; };
+
+$('save').onclick = async () => {
+  const who = norm($('who').value);
+  if (!who) return msg('اكتب اسم المصور', true);
+  if (mode === 'checkout' && !picked.length) return msg('امسح قطعة وحدة على الأقل', true);
+  if (mode === 'return') {
+    const miss = heldBy(who).filter(i => !picked.includes(i.id));
+    if (miss.length && !confirm('ناقص ' + miss.length + ':\n' + miss.map(i => i.name).join('\n') + '\n\nتحفظ الاستلام وترسل تنبيه؟')) return;
+  }
+  opId = opId || Date.now().toString(36) + Math.random().toString(36).slice(2);
+  busy = true; $('save').disabled = true; msg('جاري الحفظ...');
+  try {
+    const r = await call(mode, { photographer: who, ids: picked, broken, note: $('note').value, opId });
+    camOff();
+    let t = 'تم ' + r.type + ' ' + r.count + ' قطعة - ' + who;
+    if (r.missing.length) t += '\n⚠️ ما رجع: ' + r.missing.join('، ');
+    if (r.broken.length) t += '\nخربان: ' + r.broken.join('، ');
+    if (!r.emailed) t += '\nانحفظت العملية، بس الإيميل ما انرسل.';
+    screen('home');
+    try { await load(); } catch (e) { t += '\nاضغط تحديث عشان تتحدث القائمة.'; }
+    msg(t, r.missing.length > 0);
+  } catch (e) { msg(e.message, true); }
+  busy = false; $('save').disabled = false;
+};
+
+$('go').onclick = async () => {
+  auth = { api: API_URL || $('api').value.trim(), name: norm($('name').value), pin: $('pin').value.trim() };
+  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(auth.api)) return msg('رابط التطبيق لازم يبدأ بـ script.google.com وينتهي بـ exec', true);
+  $('go').disabled = true; msg('جاري الدخول...');
+  try { await load(); Object.keys(auth).forEach(k => store.set(k, auth[k])); msg(''); screen('home'); }
+  catch (e) { msg(e.message, true); }
+  $('go').disabled = false;
+};
+async function enter(m){ msg('لحظة...'); try { await load(); start(m); } catch (e) { msg(e.message, true); } }
+$('toOut').onclick = () => enter('checkout');
+$('toIn').onclick = () => enter('return');
+$('refresh').onclick = async () => { msg('جاري التحديث...'); try { await load(); msg(''); } catch (e) { msg(e.message, true); } };
+$('back').onclick = () => { if (picked.length && !confirm('تطلع بدون حفظ؟')) return; camOff(); msg(''); screen('home'); };
+$('logout').onclick = () => { store.set('pin', ''); auth.pin = ''; $('pin').value = ''; msg(''); screen('login'); };
+document.addEventListener('visibilitychange', () => { if (document.hidden) camOff(); });
+
+$('apiBox').hidden = !!API_URL; $('api').value = auth.api; $('name').value = auth.name;
+if (auth.api && auth.name && auth.pin) {
+  msg('جاري التحميل...'); load().then(() => { msg(''); screen('home'); }).catch(e => { msg(e.message, true); screen('login'); });
+} else screen('login');
+</script>
+</body>
+</html>
